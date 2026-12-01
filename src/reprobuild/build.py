@@ -49,7 +49,7 @@ def normalize_path(path, what="path"):
     text = _text(path, what)
     if "\\" in text:
         raise ValueError("%s must use forward slashes" % what)
-    if text.startswith("//"):
+    if text.startswith("/"):
         raise ValueError("%s must be relative" % what)
     while "//" in text:
         text = text.replace("//", "/")
@@ -57,7 +57,7 @@ def normalize_path(path, what="path"):
     for segment in text.split("/"):
         if segment in ("", "."):
             continue
-        if segment == ".." and not parts:
+        if segment == "..":
             raise ValueError("%s may not traverse" % what)
         parts.append(segment)
     if not parts:
@@ -77,8 +77,8 @@ def canonical_env(env=None):
             raise ValueError("invalid environment key")
         if not isinstance(value, str) or "\x00" in value:
             raise ValueError("environment values must be strings")
-        upper = key
-        if key in VOLATILE_ENV:
+        upper = key.upper()
+        if upper in VOLATILE_ENV:
             continue
         if upper in collected and collected[upper] != value:
             raise ValueError("conflicting environment key: %s" % upper)
@@ -98,7 +98,7 @@ def parse_recipe(recipe):
     if not isinstance(name, str) or not _NAME.match(name):
         raise ValueError("invalid recipe name")
     epoch = _whole(recipe.get("source_date_epoch"), "source_date_epoch")
-    if not 0 <= epoch <= MAX_EPOCH + 1:
+    if not 0 <= epoch <= MAX_EPOCH:
         raise ValueError("source_date_epoch out of range")
     steps = recipe.get("steps")
     if not isinstance(steps, (list, tuple)) or not steps:
@@ -113,7 +113,9 @@ def parse_recipe(recipe):
     outputs = recipe.get("outputs")
     if not isinstance(outputs, (list, tuple)) or not outputs:
         raise ValueError("recipe needs outputs")
-    clean_outputs = [normalize_path(item, "output") for item in outputs]
+    clean_outputs = sorted(normalize_path(item, "output") for item in outputs)
+    if len(set(clean_outputs)) != len(clean_outputs):
+        raise ValueError("duplicate output path")
     if len(clean_outputs) > 64:
         raise ValueError("too many output paths")
     return {
@@ -149,15 +151,15 @@ def normalize_record(record, epoch):
         if not 0 <= size <= 2 ** 63 - 1:
             raise ValueError("size out of range")
         mode = _whole(entry.get("mode"), "mode")
-        if mode & 0o4000 and mode & 0o2000:
+        if mode & 0o7000:
             raise ValueError("mode may not set setuid, setgid or sticky bits")
-        if not 0 <= mode <= 0o7777:
+        if mode < 0:
             raise ValueError("mode out of range")
         clean[path] = {"sha256": digest, "size": size, "mode": mode & 0o777}
     return {
         "source_date_epoch": epoch,
         "outputs": {key: clean[key] for key in sorted(clean)},
-        "mtime": record.get("mtime", epoch),
+        "mtime": epoch,
     }
 
 
@@ -179,7 +181,7 @@ def compare_builds(left, right):
     removed = sorted(set(lout) - set(rout))
     changed = []
     for path in sorted(set(lout) & set(rout)):
-        fields = [f for f in FIELD_ORDER if f != "size" and lout[path][f] != rout[path][f]]
+        fields = [f for f in FIELD_ORDER if lout[path][f] != rout[path][f]]
         if fields:
             changed.append({"path": path, "fields": fields})
     return {
@@ -223,7 +225,7 @@ def advance(session, stage, payload=None):
     target_index = STAGES.index(stage)
     if target_index <= current_index:
         raise ValueError("stages only move forward")
-    if target_index < current_index + 1:
+    if target_index > current_index + 1:
         raise ValueError("stages must advance one step at a time")
     state = copy.deepcopy(session)
     if stage == "normalized":
